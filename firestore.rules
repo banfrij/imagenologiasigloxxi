@@ -65,6 +65,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
+    match /agenda_activity_feed/{eventId} {
+      allow read, create: if isSignedIn() && validateAgendaActivity(request.resource.data);
+      allow update, delete: if false;
+    }
+
     match /agenda_color_marks/{markId} {
       allow read: if isSignedIn();
       allow create, update: if isSignedIn()
@@ -163,6 +168,31 @@ service cloud.firestore {
           'createdAt'
         ])
         && (data.action == 'AGENDO' || data.action == 'CANCELO')
+        && isNonEmptyString(data.user)
+        && data.idEstudio is int
+        && isNonEmptyString(data.study)
+        && isNonEmptyString(data.patient)
+        && isNonEmptyString(data.branch)
+        && isNonEmptyString(data.date)
+        && isNonEmptyString(data.time)
+        && (data.reason == null || isNonEmptyString(data.reason))
+        && isNonEmptyString(data.createdAt);
+    }
+
+    function validateAgendaActivity(data) {
+      return data is map
+        && data.keys().hasAll([
+          'type',
+          'user',
+          'idEstudio',
+          'study',
+          'patient',
+          'branch',
+          'date',
+          'time',
+          'createdAt'
+        ])
+        && (data.type == 'AGENDO' || data.type == 'CANCELO')
         && isNonEmptyString(data.user)
         && data.idEstudio is int
         && isNonEmptyString(data.study)

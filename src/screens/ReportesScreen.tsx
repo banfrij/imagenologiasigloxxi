@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import styled from 'styled-components'
-import { collection, getDocs, query, where } from 'firebase/firestore'
+import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import { db } from '../firebase'
@@ -90,29 +90,66 @@ export default function ReportesScreen() {
   const weekStartKey = toDateInputValue(weekStart)
   const weekEndKey = toDateInputValue(weekEnd)
 
-  const fetchAudit = async () => {
+  useEffect(() => {
     const auditQuery = query(
-      collection(db, 'appointment_audit'),
+      collection(db, 'agenda_activity_feed'),
       where('date', '>=', weekStartKey),
       where('date', '<=', weekEndKey),
     )
-    const auditSnap = await getDocs(auditQuery)
-    const auditRows = auditSnap.docs.map((document) => document.data() as AuditEvent)
-    const search = patientSearch.trim().toLowerCase()
-    const filteredAudit =
-      !search
-        ? auditRows
-        : auditRows.filter((event) => (event.patient ?? '').toLowerCase().includes(search))
 
-    setAudit(
-      filteredAudit.sort((a, b) => {
-        const aTime = new Date(a.createdAt).getTime()
-        const bTime = new Date(b.createdAt).getTime()
-        return bTime - aTime
-      }),
+    const unsubscribe = onSnapshot(
+      auditQuery,
+      (snapshot) => {
+        const auditRows = snapshot.docs.map((document) => {
+          const data = document.data() as {
+            type?: 'AGENDO' | 'CANCELO'
+            user?: string
+            idEstudio?: number
+            date?: string
+            time?: string
+            reason?: string | null
+            createdAt?: string
+            patient?: string
+            study?: string
+            branch?: string
+          }
+
+          return {
+            action: data.type ?? 'AGENDO',
+            user: data.user ?? 'desconocido',
+            idEstudio: data.idEstudio ?? 0,
+            date: data.date ?? '',
+            time: data.time ?? '',
+            reason: data.reason ?? null,
+            createdAt: data.createdAt ?? '',
+            patient: data.patient ?? '',
+            study: data.study ?? '',
+            branch: data.branch ?? '',
+          } as AuditEvent
+        })
+
+        const search = patientSearch.trim().toLowerCase()
+        const filteredAudit =
+          !search
+            ? auditRows
+            : auditRows.filter((event) => (event.patient ?? '').toLowerCase().includes(search))
+
+        setAudit(
+          filteredAudit.sort((a, b) => {
+            const aTime = new Date(a.createdAt).getTime()
+            const bTime = new Date(b.createdAt).getTime()
+            return bTime - aTime
+          }),
+        )
+        setHasLoadedHistory(true)
+      },
+      (error) => {
+        console.error('Error sincronizando historial de agenda:', error)
+      },
     )
-    setHasLoadedHistory(true)
-  }
+
+    return () => unsubscribe()
+  }, [patientSearch, weekStartKey, weekEndKey])
 
   const fetchData = async () => {
     setIsLoading(true)
@@ -314,9 +351,7 @@ export default function ReportesScreen() {
       <SectionCard>
         <SectionHeader>
           <SectionTitle>Historial de agenda y cancelación</SectionTitle>
-          <ActionButton type="button" onClick={() => void fetchAudit()}>
-            Refrescar historial
-          </ActionButton>
+          <LiveBadge>Actualización en vivo</LiveBadge>
         </SectionHeader>
         <HistoryList>
           {audit.slice(0, 40).map((event, index) => (
@@ -325,7 +360,7 @@ export default function ReportesScreen() {
               {event.action === 'CANCELO' && event.reason ? ` | Razón: ${event.reason}` : ''}
             </HistoryItem>
           ))}
-          {!hasLoadedHistory && <EmptyText>Usa "Refrescar historial" para consultar movimientos.</EmptyText>}
+          {!hasLoadedHistory && <EmptyText>Cargando historial en vivo...</EmptyText>}
           {hasLoadedHistory && !isLoading && audit.length === 0 && <EmptyText>No hay movimientos en historial todavía.</EmptyText>}
         </HistoryList>
       </SectionCard>
@@ -398,6 +433,16 @@ const ActionButton = styled.button`
   border-radius: 12px;
   padding: 10px 14px;
   font-weight: 700;
+`
+
+const LiveBadge = styled.span`
+  border: 1px solid #bbf7d0;
+  background: #ecfdf3;
+  color: #166534;
+  border-radius: 999px;
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 800;
 `
 
 const PrimaryButton = styled.button`
