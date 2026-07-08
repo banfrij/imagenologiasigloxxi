@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import styled from 'styled-components'
-import { collection, getDocs } from 'firebase/firestore'
+import { collection, getDocs, onSnapshot } from 'firebase/firestore'
 import { db } from '../firebase'
 
 type PatientRow = {
@@ -8,6 +8,8 @@ type PatientRow = {
   patient: string
   number: string
   study: string
+  noteTitle?: string
+  technique?: string
   date: string
   time: string
   branch?: string
@@ -40,7 +42,20 @@ export default function PacientesScreen() {
   }
 
   useEffect(() => {
-    void fetchPatients()
+    const unsubscribe = onSnapshot(
+      collection(db, 'appointments'),
+      (snapshot) => {
+        const data = snapshot.docs.map((document) => document.data() as PatientRow)
+        setRows(data)
+        setIsLoading(false)
+      },
+      (error) => {
+        console.error('Error sincronizando pacientes:', error)
+        setIsLoading(false)
+      },
+    )
+
+    return () => unsubscribe()
   }, [])
 
   const filteredRows = useMemo(() => {
@@ -58,7 +73,7 @@ export default function PacientesScreen() {
     <Shell>
       <Header>
         <Title>Pacientes</Title>
-        <Description>Listado por nombre, estudio realizado y fecha con actualización manual.</Description>
+        <Description>Listado por nombre, estudio realizado, tipo y fecha con actualización manual.</Description>
       </Header>
 
       <FiltersCard>
@@ -94,6 +109,7 @@ export default function PacientesScreen() {
               <th>Paciente</th>
               <th>Teléfono</th>
               <th>Estudio</th>
+              <th>Tipo</th>
               <th>Fecha</th>
               <th>Hora</th>
               <th>Sucursal</th>
@@ -105,7 +121,8 @@ export default function PacientesScreen() {
               <tr key={`${row.id}-${row.date}-${row.time}`}>
                 <td>{row.patient}</td>
                 <td>{row.number || 'N/D'}</td>
-                <td>{row.study}</td>
+                <td>{row.noteTitle ? `${row.study} (${row.noteTitle})` : row.study}</td>
+                <td>{row.technique || 'N/D'}</td>
                 <td>{formatDateDisplay(row.date)}</td>
                 <td>{row.time}</td>
                 <td>{row.branch ?? 'Alamos'}</td>

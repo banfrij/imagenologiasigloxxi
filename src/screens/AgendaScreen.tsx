@@ -151,6 +151,27 @@ const COLOR_MARK_EDITORS = [
   'alamos04u@gmail.com',
 ]
 
+function buildRealtimeNoticeMessage(params: {
+  type: 'AGENDO' | 'CANCELO'
+  user?: string
+  patient?: string
+  date?: string
+  time?: string
+  reason?: string | null
+}) {
+  const user = formatUserTag(params.user ?? 'N/D')
+  const patient = params.patient?.trim() || 'Paciente'
+  const date = params.date?.trim() || '--'
+  const time = params.time?.trim() || '--:--'
+
+  if (params.type === 'CANCELO') {
+    const suffix = params.reason?.trim() ? ` Motivo: ${params.reason?.trim()}.` : ''
+    return `${user} canceló PX ${patient} de ${date} ${time}.${suffix}`
+  }
+
+  return `${user} agregó PX ${patient} en fecha ${date} ${time}.`
+}
+
 function loadStoredAppointments(): AppointmentData[] {
   if (typeof window === 'undefined') return []
   const raw = window.localStorage.getItem(STORAGE_KEY)
@@ -201,6 +222,18 @@ export default function AgendaScreen() {
   const floatingToolsRef = useRef<HTMLElement | null>(null)
   const knownAuditIdsRef = useRef<Set<string>>(new Set())
   const auditFeedReadyRef = useRef(false)
+
+  const enqueueRealtimeNotice = (notice: RealtimeNotice) => {
+    setRealtimeNotices((current) => {
+      const withoutDuplicate = current.filter((item) => item.id !== notice.id)
+      const next = [notice, ...withoutDuplicate].sort((a, b) => b.createdAtMs - a.createdAtMs)
+      return next.slice(0, TOAST_MAX_ITEMS)
+    })
+  }
+
+  const dismissRealtimeNotice = (id: string) => {
+    setRealtimeNotices((current) => current.filter((item) => item.id !== id))
+  }
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -287,35 +320,18 @@ export default function AgendaScreen() {
           firestoreId: document.id,
         }))
 
-        let cachedAppointments: AppointmentData[] = []
-        const cachedRaw = window.localStorage.getItem(STORAGE_KEY)
-        if (cachedRaw) {
-          try {
-            cachedAppointments = JSON.parse(cachedRaw) as AppointmentData[]
-          } catch {
-            cachedAppointments = []
-          }
-        }
-
-        const mergedAppointments = [
-          ...firestoreAppointments,
-          ...cachedAppointments.filter(
-            (stored) => !firestoreAppointments.some((remote) => remote.id === stored.id),
-          ),
-        ]
-
-        setAppointments(mergedAppointments)
+        setAppointments(firestoreAppointments)
         setNextAppointmentId(
-          mergedAppointments.reduce((max, item) => Math.max(max, item.id), -1) + 1,
+          firestoreAppointments.reduce((max, item) => Math.max(max, item.id), -1) + 1,
         )
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(mergedAppointments))
+        window.localStorage.setItem(STORAGE_KEY, JSON.stringify(firestoreAppointments))
       },
       (error) => {
         console.error('Error sincronizando citas con Firestore:', error)
       },
     )
 
-    const auditQuery = query(collection(db, ACTIVITY_COLLECTION), where('type', '==', 'AGENDO'))
+    const auditQuery = collection(db, ACTIVITY_COLLECTION)
     const unsubscribeAudit = onSnapshot(
       auditQuery,
       (snapshot) => {
@@ -336,27 +352,23 @@ export default function AgendaScreen() {
             patient?: string
             date?: string
             time?: string
+            reason?: string | null
             createdAt?: string
           }
-          const user = formatUserTag(data.user ?? 'N/D')
-          const patient = data.patient?.trim() || 'Paciente'
-          const date = data.date?.trim() || '--'
-          const time = data.time?.trim() || '--:--'
+          const type = data.type === 'CANCELO' ? 'CANCELO' : 'AGENDO'
 
           const createdAtMs = data.createdAt ? new Date(data.createdAt).getTime() : Date.now()
-
-          setRealtimeNotices((current) => {
-            const withoutDuplicate = current.filter((item) => item.id !== change.doc.id)
-            const next = [
-              {
-                id: change.doc.id,
-                message: `${user} agregó PX ${patient} en fecha ${date} ${time}.`,
-                createdAtMs,
-              },
-              ...withoutDuplicate,
-            ].sort((a, b) => b.createdAtMs - a.createdAtMs)
-
-            return next.slice(0, TOAST_MAX_ITEMS)
+          enqueueRealtimeNotice({
+            id: change.doc.id,
+            message: buildRealtimeNoticeMessage({
+              type,
+              user: data.user,
+              patient: data.patient,
+              date: data.date,
+              time: data.time,
+              reason: data.reason,
+            }),
+            createdAtMs,
           })
         })
       },
@@ -646,6 +658,7 @@ export default function AgendaScreen() {
         user: auth.currentUser?.email ?? 'desconocido',
         idEstudio: appointment.id,
         study: appointment.study,
+        noteTitle: appointment.noteTitle,
         patient: appointment.patient,
         branch: appointment.branch ?? 'Alamos',
         date: appointment.date,
@@ -655,17 +668,32 @@ export default function AgendaScreen() {
       }
 
       await addDoc(collection(db, 'appointment_audit'), payload)
-      await addDoc(collection(db, ACTIVITY_COLLECTION), {
+      const activityRef = await addDoc(collection(db, ACTIVITY_COLLECTION), {
         type: payload.action,
         user: payload.user,
         idEstudio: payload.idEstudio,
         study: payload.study,
+        noteTitle: payload.noteTitle,
         patient: payload.patient,
         branch: payload.branch,
         date: payload.date,
         time: payload.time,
         reason: payload.reason,
         createdAt: payload.createdAt,
+      })
+
+      knownAuditIdsRef.current.add(activityRef.id)
+      enqueueRealtimeNotice({
+        id: activityRef.id,
+        message: buildRealtimeNoticeMessage({
+          type: payload.action,
+          user: payload.user,
+          patient: payload.patient,
+          date: payload.date,
+          time: payload.time,
+          reason: payload.reason,
+        }),
+        createdAtMs: new Date(payload.createdAt).getTime(),
       })
     } catch (error) {
       console.error('Error guardando bitácora de citas:', error)
@@ -1097,7 +1125,17 @@ export default function AgendaScreen() {
         <RealtimeToastStack>
           {realtimeNotices.map((notice) => (
             <RealtimeToast key={notice.id} role="status" aria-live="polite">
-              <RealtimeToastTitle>Actividad en agenda</RealtimeToastTitle>
+              <RealtimeToastHeader>
+                <RealtimeToastTitle>Actividad en agenda</RealtimeToastTitle>
+                <ToastCloseButton
+                  type="button"
+                  onClick={() => dismissRealtimeNotice(notice.id)}
+                  aria-label="Cerrar notificación"
+                  title="Cerrar"
+                >
+                  ×
+                </ToastCloseButton>
+              </RealtimeToastHeader>
               <RealtimeToastMessage>{notice.message}</RealtimeToastMessage>
             </RealtimeToast>
           ))}
@@ -1332,11 +1370,19 @@ const RealtimeToastStack = styled.div`
 const RealtimeToast = styled.aside`
   border-radius: 12px;
   border: 1px solid #bbf7d0;
-  background: #ecfdf3;
+  background: rgba(236, 253, 243, 0.86);
+  backdrop-filter: blur(2px);
   box-shadow: 0 10px 28px rgba(15, 23, 42, 0.18);
   padding: 10px 12px;
   display: grid;
   gap: 4px;
+`
+
+const RealtimeToastHeader = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 `
 
 const RealtimeToastTitle = styled.p`
@@ -1354,6 +1400,21 @@ const RealtimeToastMessage = styled.p`
   line-height: 1.35;
   color: #14532d;
   font-weight: 600;
+`
+
+const ToastCloseButton = styled.button`
+  border: none;
+  background: transparent;
+  color: #166534;
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 800;
+  cursor: pointer;
+  padding: 0 2px;
+
+  &:hover {
+    color: #14532d;
+  }
 `
 
 const AgendaHeader = styled.div`

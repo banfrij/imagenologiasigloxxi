@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import styled from 'styled-components'
-import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore'
+import { collection, getDocs, onSnapshot, query, where, writeBatch } from 'firebase/firestore'
 import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
-import { db } from '../firebase'
+import { auth, db } from '../firebase'
 
 type AppointmentReport = {
   id: number
@@ -11,6 +11,7 @@ type AppointmentReport = {
   time: string
   branch?: 'Alamos' | 'San Felipe'
   study: string
+  number?: string
   noteTitle: string
   patient: string
   doctor: string
@@ -18,6 +19,43 @@ type AppointmentReport = {
   oxygen: boolean
   sedation: boolean
   createdBy?: string
+}
+
+const CLEANUP_ALLOWED_USERS = [
+  'alamosxxi@gmail.com',
+  'sanfexxi@gmail.com',
+  'alamos01m@gmail.com',
+  'alamos02m@gmail.com',
+  'alamos03t@gmail.com',
+  'alamos04u@gmail.com',
+  'sanfe01f@gmail.com',
+]
+
+const CLEANUP_DATE = '2026-07-31'
+const REAL_NAME_REGEX = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?:\s+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)+$/
+const JUNK_REASON_VALUES = new Set(['', '.', '1', '6', '12', '123', 'no existe', 'prueba', 'sobrescrito', 'sobreescrito'])
+
+function normalizePhoneDigits(value?: string) {
+  return (value ?? '').replace(/\D/g, '')
+}
+
+function looksLikeRealPatientName(value?: string) {
+  const normalized = (value ?? '').trim()
+  if (normalized.length < 6) return false
+  return REAL_NAME_REGEX.test(normalized)
+}
+
+function isJunkReason(value?: string | null) {
+  const normalized = (value ?? '').trim().toLowerCase()
+  return JUNK_REASON_VALUES.has(normalized)
+}
+
+function chunkArray<T>(values: T[], size: number) {
+  const result: T[][] = []
+  for (let index = 0; index < values.length; index += size) {
+    result.push(values.slice(index, index + size))
+  }
+  return result
 }
 
 type AuditEvent = {
@@ -30,6 +68,7 @@ type AuditEvent = {
   createdAt: string
   patient?: string
   study?: string
+  noteTitle?: string
   branch?: string
 }
 
@@ -85,6 +124,8 @@ export default function ReportesScreen() {
   const [referenceDate, setReferenceDate] = useState(() => new Date())
   const [hasSearched, setHasSearched] = useState(false)
   const [hasLoadedHistory, setHasLoadedHistory] = useState(false)
+  const [isCleaningData, setIsCleaningData] = useState(false)
+  const [cleanupSummary, setCleanupSummary] = useState('')
 
   const { weekStart, weekEnd } = useMemo(() => getWeekBounds(referenceDate), [referenceDate])
   const weekStartKey = toDateInputValue(weekStart)
@@ -111,6 +152,7 @@ export default function ReportesScreen() {
             createdAt?: string
             patient?: string
             study?: string
+            noteTitle?: string
             branch?: string
           }
 
@@ -124,6 +166,7 @@ export default function ReportesScreen() {
             createdAt: data.createdAt ?? '',
             patient: data.patient ?? '',
             study: data.study ?? '',
+            noteTitle: data.noteTitle ?? '',
             branch: data.branch ?? '',
           } as AuditEvent
         })
@@ -188,6 +231,104 @@ export default function ReportesScreen() {
   }, [appointments, hasSearched, weekStart, weekEnd])
 
   const totalServices = weeklyAppointments.length
+
+  const handleCleanupTestData = async () => {
+    const userEmail = (auth.currentUser?.email ?? '').toLowerCase()
+    if (!CLEANUP_ALLOWED_USERS.includes(userEmail)) {
+      window.alert('Tu usuario no tiene permiso para limpieza masiva de pruebas.')
+      return
+    }
+
+    const confirmed = window.confirm(
+      'Se eliminarán registros de prueba (incluye 31/07/2026 y pacientes sin nombre/teléfono válido de 10 dígitos). ¿Continuar?',
+    )
+    if (!confirmed) return
+
+    setIsCleaningData(true)
+    setCleanupSummary('')
+
+    try {
+      const appointmentsSnap = await getDocs(collection(db, 'appointments'))
+      const appointmentsToDelete = appointmentsSnap.docs.filter((document) => {
+        const data = document.data() as AppointmentReport
+        const hasValidPhone = normalizePhoneDigits(data.number).length === 10
+        const hasRealName = looksLikeRealPatientName(data.patient)
+        return data.date === CLEANUP_DATE || !hasValidPhone || !hasRealName
+      })
+
+      const removedStudyIds = new Set<number>()
+      appointmentsToDelete.forEach((document) => {
+        const data = document.data() as AppointmentReport
+        removedStudyIds.add(data.id)
+      })
+
+      const activitySnap = await getDocs(collection(db, 'agenda_activity_feed'))
+      const activityToDelete = activitySnap.docs.filter((document) => {
+        const data = document.data() as AuditEvent
+        return (
+          data.date === CLEANUP_DATE ||
+          removedStudyIds.has(data.idEstudio) ||
+          !looksLikeRealPatientName(data.patient) ||
+          isJunkReason(data.reason)
+        )
+      })
+
+      const auditSnap = await getDocs(collection(db, 'appointment_audit'))
+      const auditToDelete = auditSnap.docs.filter((document) => {
+        const data = document.data() as AuditEvent
+        return (
+          data.date === CLEANUP_DATE ||
+          removedStudyIds.has(data.idEstudio) ||
+          !looksLikeRealPatientName(data.patient) ||
+          isJunkReason(data.reason)
+        )
+      })
+
+      const cancellationsSnap = await getDocs(collection(db, 'appointment_cancellations'))
+      const cancellationsToDelete = cancellationsSnap.docs.filter((document) => {
+        const data = document.data() as {
+          appointmentId?: number
+          date?: string
+          patient?: string
+          reason?: string | null
+        }
+
+        return (
+          data.date === CLEANUP_DATE ||
+          removedStudyIds.has(data.appointmentId ?? -1) ||
+          !looksLikeRealPatientName(data.patient) ||
+          isJunkReason(data.reason)
+        )
+      })
+
+      const refsToDelete = [
+        ...appointmentsToDelete,
+        ...activityToDelete,
+        ...auditToDelete,
+        ...cancellationsToDelete,
+      ].map((document) => document.ref)
+
+      const chunks = chunkArray(refsToDelete, 400)
+      for (const chunk of chunks) {
+        const batch = writeBatch(db)
+        chunk.forEach((ref) => batch.delete(ref))
+        await batch.commit()
+      }
+
+      setCleanupSummary(
+        `Limpieza completada. Citas: ${appointmentsToDelete.length}, actividad: ${activityToDelete.length}, auditoría: ${auditToDelete.length}, cancelaciones: ${cancellationsToDelete.length}.`,
+      )
+
+      if (hasSearched) {
+        await fetchData()
+      }
+    } catch (error) {
+      console.error('Error limpiando datos de prueba:', error)
+      window.alert('No se pudo completar la limpieza. Revisa permisos y conexión.')
+    } finally {
+      setIsCleaningData(false)
+    }
+  }
 
   const exportWeeklyPdf = () => {
     const doc = new jsPDF('landscape', 'mm', 'a4')
@@ -288,8 +429,13 @@ export default function ReportesScreen() {
           <PrimaryButton type="button" onClick={exportWeeklyPdf} disabled={!hasSearched}>
             Descargar PDF
           </PrimaryButton>
+          <DangerButton type="button" onClick={() => void handleCleanupTestData()} disabled={isCleaningData}>
+            {isCleaningData ? 'Limpiando...' : 'Limpiar pruebas'}
+          </DangerButton>
         </ControlActions>
       </ControlsCard>
+
+      {cleanupSummary && <CleanupResult>{cleanupSummary}</CleanupResult>}
 
       <SummaryGrid>
         <SummaryCard>
@@ -356,7 +502,8 @@ export default function ReportesScreen() {
         <HistoryList>
           {audit.slice(0, 40).map((event, index) => (
             <HistoryItem key={`${event.createdAt}-${event.idEstudio}-${index}`}>
-              <strong>{event.action}</strong> | Usuario: {event.user} | Id_estudio: {event.idEstudio} | Fecha cita: {formatDateDisplay(event.date)} {event.time} | Registrado: {formatDateTimeDisplay(event.createdAt)}
+              <strong>{event.action}</strong> | Usuario: {event.user} | Paciente: {event.patient || 'N/D'} | Estudio: {event.study || 'N/D'}
+              {event.noteTitle ? ` (${event.noteTitle})` : ''} | Id_estudio: {event.idEstudio} | Fecha cita: {formatDateDisplay(event.date)} {event.time} | Registrado: {formatDateTimeDisplay(event.createdAt)}
               {event.action === 'CANCELO' && event.reason ? ` | Razón: ${event.reason}` : ''}
             </HistoryItem>
           ))}
@@ -457,6 +604,31 @@ const PrimaryButton = styled.button`
     opacity: 0.6;
     cursor: not-allowed;
   }
+`
+
+const DangerButton = styled.button`
+  border: none;
+  background: #b91c1c;
+  color: #ffffff;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-weight: 700;
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+`
+
+const CleanupResult = styled.p`
+  margin: 0;
+  border: 1px solid #bbf7d0;
+  background: #ecfdf3;
+  color: #166534;
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 13px;
+  font-weight: 700;
 `
 
 const SummaryGrid = styled.div`

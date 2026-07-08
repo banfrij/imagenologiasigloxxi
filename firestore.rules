@@ -32,6 +32,18 @@ service cloud.firestore {
       ];
     }
 
+    function canManageDataCleanup() {
+      return userEmail() in [
+        'alamosxxi@gmail.com',
+        'sanfexxi@gmail.com',
+        'alamos01m@gmail.com',
+        'alamos02m@gmail.com',
+        'alamos03t@gmail.com',
+        'alamos04u@gmail.com',
+        'sanfe01f@gmail.com'
+      ];
+    }
+
     function isNonEmptyString(value) {
       return value is string && value != '';
     }
@@ -56,18 +68,24 @@ service cloud.firestore {
     }
 
     match /appointment_cancellations/{eventId} {
-      allow read, create: if isSignedIn() && validateCancellation(request.resource.data);
-      allow update, delete: if false;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validateCancellation(request.resource.data);
+      allow update: if false;
+      allow delete: if isSignedIn() && canManageDataCleanup();
     }
 
     match /appointment_audit/{eventId} {
-      allow read, create: if isSignedIn() && validateAppointmentAudit(request.resource.data);
-      allow update, delete: if false;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validateAppointmentAudit(request.resource.data);
+      allow update: if false;
+      allow delete: if isSignedIn() && canManageDataCleanup();
     }
 
     match /agenda_activity_feed/{eventId} {
-      allow read, create: if isSignedIn() && validateAgendaActivity(request.resource.data);
-      allow update, delete: if false;
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && validateAgendaActivity(request.resource.data);
+      allow update: if false;
+      allow delete: if isSignedIn() && canManageDataCleanup();
     }
 
     match /agenda_color_marks/{markId} {
