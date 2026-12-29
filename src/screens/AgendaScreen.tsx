@@ -77,7 +77,7 @@ function formatLocalDateKey(date: Date) {
 
 function clampToAgendaYear(date: Date) {
   const min = new Date(2026, 0, 1, 12, 0, 0, 0)
-  const max = new Date(2026, 11, 31, 12, 0, 0, 0)
+  const max = new Date(2028, 11, 31, 12, 0, 0, 0)
   if (date < min) return min
   if (date > max) return max
   return date
@@ -188,7 +188,6 @@ export default function AgendaScreen() {
   const [activeDate, setActiveDate] = useState(() => clampToAgendaYear(toDateOnly(new Date())))
   const [calendarMonth, setCalendarMonth] = useState(() => {
     const initial = new Date()
-    initial.setFullYear(2026)
     initial.setDate(1)
     return initial
   })
@@ -258,7 +257,7 @@ export default function AgendaScreen() {
   const applyActiveDate = (date: Date) => {
     const normalized = clampToAgendaYear(toDateOnly(date))
     setActiveDate(normalized)
-    setCalendarMonth(new Date(2026, normalized.getMonth(), 1))
+    setCalendarMonth(new Date(normalized.getFullYear(), normalized.getMonth(), 1))
   }
 
   const seedFirstAppointment = async () => {
@@ -484,7 +483,7 @@ export default function AgendaScreen() {
     setCalendarMonth((current) => {
       const next = new Date(current)
       next.setMonth(current.getMonth() + months)
-      if (next.getFullYear() !== 2026) {
+      if (next.getFullYear() < 2026 || next.getFullYear() > 2028) {
         return current
       }
       return next

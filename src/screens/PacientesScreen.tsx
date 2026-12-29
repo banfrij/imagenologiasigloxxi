@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import styled from 'styled-components'
-import { collection, getDocs, onSnapshot } from 'firebase/firestore'
+import { collection, limit, onSnapshot, orderBy, query } from 'firebase/firestore'
 import { db } from '../firebase'
 
 type PatientRow = {
@@ -28,22 +28,13 @@ export default function PacientesScreen() {
   const [nameFilter, setNameFilter] = useState('')
   const [dateFilter, setDateFilter] = useState('')
 
-  const fetchPatients = async () => {
-    setIsLoading(true)
-    try {
-      const snapshot = await getDocs(collection(db, 'appointments'))
-      const data = snapshot.docs.map((document) => document.data() as PatientRow)
-      setRows(data)
-    } catch (error) {
-      console.error('Error cargando pacientes:', error)
-    } finally {
-      setIsLoading(false)
-    }
-  }
-
   useEffect(() => {
     const unsubscribe = onSnapshot(
-      collection(db, 'appointments'),
+      query(
+        collection(db, 'appointments'),
+        orderBy('date', 'desc'),
+        limit(500)
+      ),
       (snapshot) => {
         const data = snapshot.docs.map((document) => document.data() as PatientRow)
         setRows(data)
@@ -96,8 +87,8 @@ export default function PacientesScreen() {
           />
         </Field>
         <Actions>
-          <RefreshButton type="button" onClick={() => void fetchPatients()}>
-            Actualizar
+          <RefreshButton type="button" onClick={() => setRows([])}>
+            Limpiar
           </RefreshButton>
         </Actions>
       </FiltersCard>
