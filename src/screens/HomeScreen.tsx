@@ -1,4 +1,7 @@
+import { useEffect, useState } from 'react'
 import styled from 'styled-components'
+import { auth } from '../firebase'
+import EcodevDataExport from '../components/EcodevDataExport'
 
 const dashboardCards = [
   { title: 'Sucursal', description: 'Ubicación y datos clave.' },
@@ -10,6 +13,19 @@ const dashboardCards = [
 ]
 
 export default function HomeScreen() {
+  const [isEcodev, setIsEcodev] = useState(false)
+
+  useEffect(() => {
+    const checkEcodevAccess = async () => {
+      const user = auth.currentUser
+      if (user?.email === 'ecodev@xuegadev.dev' || user?.displayName === 'ECODEV') {
+        setIsEcodev(true)
+      }
+    }
+
+    checkEcodevAccess()
+  }, [])
+
   return (
     <ScreenContainer>
       <PageHeader>
@@ -25,6 +41,16 @@ export default function HomeScreen() {
           </InfoCard>
         ))}
       </GridSection>
+
+      {isEcodev && (
+        <EcodevSection>
+          <EcodevHeader>
+            <EcodevTitle>🔐 Panel ECODEV - Gestión de Datos</EcodevTitle>
+            <EcodevBadge>Acceso Restringido</EcodevBadge>
+          </EcodevHeader>
+          <EcodevDataExport />
+        </EcodevSection>
+      )}
     </ScreenContainer>
   )
 }
@@ -80,4 +106,40 @@ const CardText = styled.p`
   margin: 0;
   color: #475569;
   line-height: 1.7;
+`
+
+const EcodevSection = styled.section`
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+  border-radius: 16px;
+  border: 2px solid #5a67d8;
+  margin-top: 20px;
+`
+
+const EcodevHeader = styled.div`
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+`
+
+const EcodevTitle = styled.h2`
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  color: #ffffff;
+`
+
+const EcodevBadge = styled.span`
+  padding: 6px 12px;
+  background: rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 20px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #ffffff;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
 `
